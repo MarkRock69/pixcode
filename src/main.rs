@@ -11,8 +11,132 @@ const KEY_LEN: &str = "pixcode:length";
 const KEY_NAME: &str = "pixcode:name";
 const KEY_SCALE: &str = "pixcode:scale";
 
+// Help text is wrapped by hand: clap prints it as written.
+macro_rules! encode_guide {
+    () => {
+        "\
+ENCODING
+  pixcode encode [OPTIONS] <FILE>
+  pixcode encode [OPTIONS] --text <TEXT>
+
+  Give exactly one input: a file or --text. Standard input is not read, and
+  directories cannot be encoded (archive them first).
+
+  The default output is <FILE>.png, next to the input file, or text.png in the
+  current directory for --text. An existing file is kept unless --force is set.
+
+  --scale N draws each data pixel as an N x N block, which makes small images
+  easier to see. The factor is stored in the image and reversed on decoding.
+  Output over 1 GiB of raw pixel data (after scaling) is refused.
+
+  Examples:
+    pixcode encode report.pdf               creates report.pdf.png
+    pixcode encode report.pdf -o data.png   creates data.png
+    pixcode encode -t \"hello world\"         creates text.png
+    pixcode encode report.pdf --scale 10    10x width and height
+"
+    };
+}
+
+macro_rules! decode_guide {
+    () => {
+        "\
+DECODING
+  pixcode decode [OPTIONS] <IMAGE>
+
+  Where the data goes:
+    -o PATH                  written to PATH
+    -o -                     written to standard output
+    no -o, name stored       restored under that name in the current directory
+    no -o, no name stored    written to standard output (e.g. --text images)
+
+  An existing file is kept unless --force is set. Directory parts of a stored
+  name are discarded.
+
+  The scale factor is read from the image. Pass --scale only if the metadata
+  was stripped or is wrong. Every N x N block must be a single colour.
+
+  --open runs xdg-open on the written file (xdg-open must be installed). It
+  cannot be used with standard output; add -o PATH.
+
+  WARNING: The image chooses the stored filename and contents. Use --open only
+  with trusted images, and check the name before using --force without -o.
+
+  Examples:
+    pixcode decode data.png                 restores the stored filename
+    pixcode decode data.png -o copy.pdf     writes copy.pdf
+    pixcode decode data.png -o - | sha256sum
+    pixcode decode text.png                 prints an encoded string
+    pixcode decode data.png -o a.pdf --open
+"
+    };
+}
+
+const GUIDE: &str = concat!(
+    "\
+OVERVIEW
+  Every 3 bytes become one RGB pixel. This is an encoding, NOT encryption or
+  compression: anyone with the image can recover the data and stored filename.
+
+",
+    encode_guide!(),
+    "
+  Options:
+    -t, --text <TEXT>      encode a string instead of a file
+    -o, --output <PATH>    output image
+    -s, --scale <N>        block size, 1 or more (default: 1)
+    -f, --force            overwrite an existing file
+
+",
+    decode_guide!(),
+    "
+  Options:
+    -o, --output <PATH>    output file, or - for standard output
+    -f, --force            overwrite an existing file
+    -s, --scale <N>        override the stored scale factor, 1 or more
+        --open             open the written file with xdg-open
+
+IMAGE FORMAT
+  Output is an 8-bit RGB PNG, filled left to right, top to bottom. Unused
+  bytes at the end are zero. Images are square or landscape; an empty input
+  gives a 1x1 image (before scaling).
+
+  Metadata (iTXt fields):
+    pixcode:length    original size in bytes
+    pixcode:scale     scale factor
+    pixcode:name      original filename (file input with a UTF-8 name only)
+
+KEEPING IMAGES INTACT
+  Transfer the image as a file, not as a photo, on messaging platforms.
+  JPEG conversion, smooth or non-integer resizing, filters and colour changes
+  corrupt the data.
+
+  If metadata is stripped, the filename is lost and all bytes are kept,
+  including zero padding (a warning is printed). For a scaled image, also pass
+  the original factor with --scale.
+
+LIMITATIONS
+  Only PNG images can be decoded. 16-bit images and images with transparent
+  pixels are rejected. The whole file is held in memory.
+
+MESSAGES AND EXIT STATUS
+  Status messages, warnings and errors go to standard error.
+    0    success
+    1    operation failed
+    2    invalid command line
+
+MORE HELP
+  pixcode help encode
+  pixcode help decode
+  pixcode <COMMAND> -h     short option summary"
+);
+
 #[derive(Parser)]
-#[command(about = "Store bytes as RGB pixels in a PNG")]
+#[command(
+    about = "Store bytes as RGB pixels in a PNG",
+    after_help = "Run `pixcode help` for the full guide.",
+    after_long_help = GUIDE
+)]
 struct Cli {
     #[command(subcommand)]
     command: Cmd,
@@ -21,27 +145,34 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Encode a file or string
+    #[command(after_long_help = encode_guide!())]
     Encode {
+        /// File to encode (omit when using --text)
         #[arg(required_unless_present = "text", conflicts_with = "text")]
         file: Option<PathBuf>,
+        /// Encode this string instead of a file
         #[arg(short, long)]
         text: Option<String>,
-        /// Default: <file>.png or text.png
+        /// Output image. Default: <FILE>.png or text.png
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Draw each data pixel as an N x N block
         #[arg(short, long, value_name = "N", default_value_t = 1,
               value_parser = clap::value_parser!(u32).range(1..))]
         scale: u32,
+        /// Overwrite an existing output file
         #[arg(short, long)]
         force: bool,
     },
     /// Decode a PNG
+    #[command(after_long_help = decode_guide!())]
     Decode {
+        /// PNG image to decode
         image: PathBuf,
         /// Output path, "-" for stdout. Default: stored name, else stdout
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// Overwrite an existing output file
         #[arg(short, long)]
         force: bool,
         /// Override the stored scale factor
